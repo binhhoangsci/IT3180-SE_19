@@ -33,11 +33,13 @@ import com.warehouse.entity.Batch;
 import com.warehouse.entity.Inventory;
 import com.warehouse.entity.OutboundItem;
 import com.warehouse.entity.OutboundOrder;
+import com.warehouse.entity.Shipment;
 import com.warehouse.entity.Product;
 import com.warehouse.entity.User;
 import com.warehouse.entity.enums.BatchStatus;
 import com.warehouse.entity.enums.MovementType;
 import com.warehouse.entity.enums.OutboundStatus;
+import com.warehouse.entity.enums.ShipmentStatus;
 import com.warehouse.entity.enums.Priority;
 import com.warehouse.entity.enums.Role;
 import com.warehouse.event.OutboundApprovedEvent;
@@ -377,5 +379,36 @@ class OutboundOrderServiceTest {
 
         assertAppError(() -> service.cancelOrder(17L, new OutboundOrderRequest.Cancel("Thử"), principal(other)),
                 ErrorCode.NOT_FOUND, "Không tìm thấy đơn");
+    }
+
+    @Test
+    @DisplayName("DR-L3: Hủy đơn PACKED phải đặt lại qtyPicked = 0 để không vi phạm ck_outitem_qty (qty_picked <= qty_reserved)")
+    void cancelPackedOrderResetsQtyPicked() {
+        miA0101.setQtyReserved(qty(50));
+        OutboundItem line = reservedItem(31, miA0101, 50, 50);
+        OutboundOrder order = order(18, OutboundStatus.PACKED, line);
+
+        service.cancelOrder(18L, new OutboundOrderRequest.Cancel("Khách hủy trước khi phân công chuyến"));
+
+        assertThat(order.getStatus()).isEqualTo(OutboundStatus.CANCELLED);
+        assertThat(miA0101.getQtyReserved()).isEqualByComparingTo("0");
+        assertThat(line.getQtyReserved()).isEqualByComparingTo("0");
+        assertThat(line.getQtyPicked()).isEqualByComparingTo("0");
+    }
+
+    @Test
+    @DisplayName("DR-L3: Không cho hủy trực tiếp đơn PACKED đang có chuyến ASSIGNED để tránh chuyến mồ côi")
+    void cannotCancelPackedOrderWithAssignedShipment() {
+        miA0101.setQtyReserved(qty(50));
+        OutboundItem line = reservedItem(32, miA0101, 50, 50);
+        OutboundOrder order = order(19, OutboundStatus.PACKED, line);
+        Shipment active = new Shipment();
+        active.setId(99L);
+        active.setOutboundOrder(order);
+        active.setStatus(ShipmentStatus.ASSIGNED);
+        when(repos.shipments.findFirstByOutboundOrderIdOrderByIdDesc(19L)).thenReturn(java.util.Optional.of(active));
+
+        assertAppError(() -> service.cancelOrder(19L, new OutboundOrderRequest.Cancel("Thử hủy khi đã phân chuyến")),
+                ErrorCode.INVALID_STATE, "Đơn đang có chuyến giao hàng hoạt động, không thể hủy trực tiếp");
     }
 }

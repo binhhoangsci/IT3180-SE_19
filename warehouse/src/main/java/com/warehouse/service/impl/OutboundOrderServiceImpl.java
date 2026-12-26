@@ -286,12 +286,16 @@ public class OutboundOrderServiceImpl implements OutboundOrderService {
         state(order.getStatus() != OutboundStatus.HANDED_OVER, "Hàng đã bàn giao, không thể hủy đơn");
         state(!customer || order.getStatus() == OutboundStatus.NEW,
                 "Đơn đã được kho duyệt, khách hàng không tự hủy được. Cần liên hệ quản lý kho");
+        Shipment latestShipment = shipments.findFirstByOutboundOrderIdOrderByIdDesc(order.getId()).orElse(null);
+        state(latestShipment == null || latestShipment.getStatus() != ShipmentStatus.ASSIGNED,
+                "Đơn đang có chuyến giao hàng hoạt động, không thể hủy trực tiếp");
         List<OutboundItem> lines = lines(order);
         String reason = text(request.reason(), "reason");
         for (OutboundItem line : lines) {
             if (line.getInventory() != null && line.getQtyReserved().signum() > 0) {
                 ledger.release(ledger.rowForUpdate(line.getInventory().getId()), line.getQtyReserved(), order.getOrderNo(), user);
                 line.setQtyReserved(ZERO);
+                line.setQtyPicked(ZERO);
             }
         }
         order.setStatus(OutboundStatus.CANCELLED);
